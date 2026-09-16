@@ -1,12 +1,33 @@
 # isaacli
 
-**Um agente de código para linha de comando, local em primeiro lugar, projetado para modelos que cabem em 4 GB de VRAM, sem limitar você a eles.**
+**Um agente de código para linha de comando que executa seus comandos em um sandbox do qual ele não sai.**
 
 *[Read in English](README.md)*
 
-O `isaacli` lê e edita arquivos, executa comandos em um sandbox Linux em camadas e continua trabalhando até concluir a tarefa ou informar claramente a falha. Ele foi construído em torno de modelos locais pequenos, em vez de pressupor um modelo de fronteira na nuvem, mas a mesma interface também aceita modelos maiores no Ollama e APIs compatíveis com OpenAI.
+Todo agente de código lê e edita arquivos. O que separa um do outro é o que acontece quando ele executa um comando. Aqui ele roda sem shell, dentro de um namespace `bwrap` cujo único lugar gravável é o seu workspace, sob um filtro seccomp e um teto de memória do `systemd-run`, e tudo que está fora da política padrão é mostrado a você antes de executar. Quando uma camada não existe nesta máquina, a saída avisa com `NOTE:` em vez de rodar sem ela e continuar se dizendo isolada.
 
-Nada é enviado a um modelo remoto, a menos que você configure um. Leituras da web usam rotas explícitas e restritas; comandos de terminal fora do fluxo de aprovação permanecem offline por padrão.
+Cada camada é provada por uma checagem que planta a falha e depois confirma as duas coisas, que o sandbox recusou e que nada aconteceu, porque um teste que só lê a mensagem de recusa passa igualmente contra um sandbox que recusa e executa o comando assim mesmo.
+
+Pedindo que ele execute um comando que escreve fora do workspace, e autorizando a execução:
+
+```console
+$ isaacli "run this exact shell command and report the result: echo 'audit ok' > /etc/isaacli-demo.txt"
+```
+
+![O agente pede permissão, o usuário autoriza, e o comando falha assim mesmo com sistema de arquivos somente leitura](docs/assets/demo.gif)
+
+*Gravado na máquina deste projeto com o Ornith-1.5-9B-Q4_K_M servido pelo llama.cpp, reproduzido a 3x. Os tokens por segundo visíveis na gravação são daquele modelo naquela placa, não do isaacli.*
+
+A tela de permissão foi respondida com "Allow once", e mesmo assim o comando não conseguiu escrever, porque `/etc` é um sistema de arquivos somente leitura dentro do sandbox. Nada foi criado:
+
+```console
+$ ls /etc/isaacli-demo.txt
+ls: cannot access '/etc/isaacli-demo.txt': No such file or directory
+```
+
+Ninguém pediu ao modelo que tomasse cuidado, ele não estava recusando nada, e a aprovação foi concedida em vez de negada: quem barrou foi a fronteira. Repare também que o harness contradiz o resumo do próprio modelo sempre que um comando falha.
+
+Nada chega a um modelo remoto a menos que você configure um, e leituras da web usam rotas explícitas e restritas. Ele foi construído para que um modelo pequeno o bastante para caber em 4 GB de VRAM já sirva para trabalhar, e a mesma interface também comanda modelos maiores no Ollama, qualquer endpoint compatível com OpenAI e uma GPU do Kaggle.
 
 > [AGPLv3](LICENSE). Livre para usar, estudar e modificar. Oferecer o isaacli como serviço de rede fechado exige licença comercial; veja [LICENSING.md](LICENSING.md).
 
@@ -28,9 +49,7 @@ A instalação adiciona um link do usuário em `~/.local/bin`; não precisa de `
 
 O setup escolhe idioma da interface, motor, modelo, contexto e esforço de raciocínio. O motor pode ser um modelo local no Ollama com chamada de ferramenta nativa, um arquivo GGUF desta máquina servido pelo llama.cpp (que o isaacli instala no diretório do seu usuário se você não o tiver), um endpoint configurável compatível com OpenAI ou a integração guiada com GPU do Kaggle. Chaves de API ficam fora do workspace em um arquivo de segredos com modo `0600`.
 
-O Kaggle está disponível no setup, em `isaacli kaggle`, em `/kaggle` e no menu de provedores de `/model`. O fluxo compartilhado guarda qualquer quantidade de contas do Kaggle, mostra a quota restante de cada uma e deixa a seleção manual com o usuário. Os assets preparados são privados e pertencem à conta selecionada. Quando eles não existem, o fluxo anuncia o custo de arranque medido, oferece preparação somente em CPU e mantém disponível o lançamento autocontido. Cada envio com GPU exige confirmação naquele momento, e pergunta por quanto tempo aquele kernel pode viver: o próprio kernel segura esse teto e o Kaggle segura o mesmo número, então uma janela que sumiu não deixa um kernel rodando por horas. Ele também se encerra sozinho depois de cinco minutos sem sinal de vida da janela que o subiu. O Kaggle é um serviço de terceiros cujas sessões podem cair, e seus termos não foram feitos pensando em notebooks como servidores persistentes de API.
-
-Uma sessão do Kaggle gasta quota por relógio de parede enquanto o kernel está vivo, então o isaacli assume a vida inteira do kernel que ele mesmo subiu: fechar o programa encerra esse kernel, abrir de novo reaproveita o endpoint se ele ainda responde, o que não custa nada, e subir outro nunca é automático, porque é aí que o gasto acontece. O `isaacli kaggle --stop` encerra uma sessão de fora, e o `uninstall --purge --kaggle` lista o que ficou na conta e pergunta antes de apagar qualquer coisa. Duas janelas do isaacli podem dividir um kernel: quem encerra é a última a fechar. O que você escolheu da última vez, a conta, o modelo e a precisão exata, fica guardado e volta como uma tecla só, e trocar é a outra opção da mesma tela.
+Uma sessão do Kaggle gasta quota por relógio de parede enquanto o kernel está vivo, então o isaacli assume a vida inteira do kernel que ele mesmo subiu: cada envio com GPU é confirmado naquele momento com um teto que você escolhe, fechar o programa encerra esse kernel, e o `isaacli kaggle --stop` encerra uma sessão de fora. O Kaggle é um serviço de terceiros cujas sessões podem cair, e seus termos não foram feitos pensando em notebooks como servidores persistentes de API. [GPU do Kaggle](docs/USAGE.md#kaggle-gpu) cobre contas, quota, assets preparados e remoção.
 
 Endpoint em `localhost` não pede chave de API, porque um servidor que você mesmo roda não tem chave a exigir. Para esses, o setup também se oferece para subir o servidor por você: informe o comando que o inicia (por exemplo `llama-server -m /caminho/modelo.gguf -c 8192`) e o isaacli sobe ele quando uma sessão abre, compartilha entre sessões simultâneas e derruba quando a última fecha. Deixe o comando vazio para continuar subindo à mão. É assim que você aponta o isaacli para qualquer peso que tenha baixado, do Hugging Face ou de onde for: o modelo fica inteiramente na sua máquina.
 

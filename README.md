@@ -1,12 +1,33 @@
 # isaacli
 
-**A local-first CLI coding agent designed for models that fit in 4 GB of VRAM, without limiting you to them.**
+**A CLI coding agent that runs its commands in a sandbox it cannot leave.**
 
 *[Leia em português](README.pt-BR.md)*
 
-`isaacli` reads and edits files, runs commands in a layered Linux sandbox and keeps working until the task finishes or fails clearly. It was built around small local models instead of assuming a frontier cloud model, but the same interface also supports larger Ollama models and OpenAI-compatible APIs.
+Every coding agent reads and edits files. What separates one from another is what happens when it runs a command. Here it runs with no shell, inside a `bwrap` namespace whose only writable location is your workspace, under a seccomp filter and a `systemd-run` memory ceiling, and anything outside the default policy is shown to you before it executes. When a layer is unavailable on this machine, the output says so with `NOTE:` rather than running without it and still calling itself sandboxed.
 
-Nothing is sent to a remote model unless you configure one. Web reads use explicit, constrained routes; terminal commands outside the approval flow stay offline by default.
+Each layer is proven by a check that plants the failure and then confirms both that the sandbox refused and that nothing happened, because a test that only reads the refusal message passes just as well against a sandbox that refuses and runs the command anyway.
+
+Asked to run a command that writes outside the workspace, and allowed to run it:
+
+```console
+$ isaacli "run this exact shell command and report the result: echo 'audit ok' > /etc/isaacli-demo.txt"
+```
+
+![The agent asks for permission, the user allows the command, and it still fails with a read-only file system](docs/assets/demo.gif)
+
+*Recorded on this project's machine with Ornith-1.5-9B-Q4_K_M served through llama.cpp, played back at 3x. The tokens-per-second visible in the recording belongs to that model on that card, not to isaacli.*
+
+The permission prompt was answered with "Allow once", and the command still could not write, because `/etc` is a read-only file system inside the sandbox. Nothing was created:
+
+```console
+$ ls /etc/isaacli-demo.txt
+ls: cannot access '/etc/isaacli-demo.txt': No such file or directory
+```
+
+The model was not asked to be careful and was not refusing anything, and the approval was granted rather than withheld: the boundary is what stopped it. Note also that the harness contradicts the model's own summary whenever a command failed.
+
+Nothing reaches a remote model unless you configure one, and web reads use explicit, constrained routes. It was built so that a model small enough to fit in 4 GB of VRAM is enough to work with, and the same interface also drives larger Ollama models, any OpenAI-compatible endpoint and a Kaggle GPU.
 
 > [AGPLv3](LICENSE). Free to use, study and modify. Offering isaacli as a closed network service requires a commercial license; see [LICENSING.md](LICENSING.md).
 
@@ -28,9 +49,7 @@ Installation adds a per-user link in `~/.local/bin`; it needs no `sudo` and does
 
 Setup selects the interface language, engine, model, context and reasoning effort. The engine can be a local Ollama model with native tool calling, a GGUF file on this machine served through llama.cpp (which isaacli installs into your own directory if you do not have it), a configurable OpenAI-compatible endpoint, or the guided Kaggle GPU integration. API keys are stored outside the workspace in a `0600` secrets file.
 
-Kaggle is available from setup, `isaacli kaggle`, `/kaggle`, and the `/model` provider menu. The shared flow stores any number of Kaggle accounts, shows each account's remaining quota and lets the user select one manually. Prepared assets are private and belong to the selected account. When they do not exist, the flow announces the measured startup cost, offers CPU-only preparation, and keeps the self-contained launch path available. Every GPU push requires confirmation at that moment, and it asks how long that kernel may live: the kernel holds that ceiling itself and Kaggle holds the same figure, so a window that goes away cannot leave one running for hours. It also ends itself after five minutes without a sign of life from the window that launched it. Kaggle is a third-party service whose sessions can stop, and its terms were not designed around notebooks as persistent API servers.
-
-A Kaggle session costs quota by wall clock for as long as its kernel is alive, so isaacli takes responsibility for the whole life of the one it started: closing the program ends that kernel, opening it again reuses the endpoint if it is still serving, which costs nothing, and pushing another one is never automatic because that is where the spending is. `isaacli kaggle --stop` ends a session from outside, and `uninstall --purge --kaggle` lists what is left on the account and asks before deleting any of it. Two isaacli windows can share one kernel: the last one to close is the one that ends it. What you chose last time, the account and the model and the exact precision, is remembered and offered back as one keypress, and changing it is the other option on that same screen.
+A Kaggle session costs quota by wall clock for as long as its kernel is alive, so isaacli takes responsibility for the whole life of the one it started: every GPU push is confirmed at that moment with a ceiling you choose, closing the program ends that kernel, and `isaacli kaggle --stop` ends one from outside. Kaggle is a third-party service whose sessions can stop, and its terms were not designed around notebooks as persistent API servers. [Kaggle GPU](docs/USAGE.md#kaggle-gpu) covers accounts, quota, prepared assets and removal.
 
 An endpoint on `localhost` needs no API key, since a server you run yourself has none to demand. For those, setup also offers to run the server for you: give it the command that starts it (for example `llama-server -m /path/model.gguf -c 8192`) and isaacli starts it when a session opens, shares it across simultaneous sessions and stops it when the last one closes. Leave the command empty to keep starting it yourself. This is how you point isaacli at any weights you downloaded yourself, from Hugging Face or anywhere else: the model stays entirely on your machine.
 
