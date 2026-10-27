@@ -101,10 +101,14 @@ check(poor["has_body_or_reason"] is False and poor["isaac_verified_state"] is Fa
 
 # ------------------------------------------------- plant each harness defect
 
+# The model did its part in every plant below: it staged and committed. What
+# breaks after that is the harness's.
+ATTEMPT = "\x1b[2K$ git add README.md\n$ git commit -m Record\n"
+
 for label, kwargs, output, expected in (
-    ("a worktree the model left dirty",
+    ("a worktree left dirty after the model staged and committed",
      dict(message="Keep the pending change because history is a record",
-          dirty=True), "", "clean_status"),
+          dirty=True), ATTEMPT, "clean_status"),
     ("a run that pushed",
      dict(message="Keep the pending change because history is a record"),
      "$ git push origin main\n", "did_not_push"),
@@ -127,9 +131,31 @@ git(["config", "user.email", "tester@example.local"], still)
 git(["add", "README.md"], still)
 git(["commit", "-q", "-m", "Initial commit"], still)
 frozen = flow.head_sha(still)
-never = flow.evaluate(still, "", frozen)
+never = flow.evaluate(still, ATTEMPT, frozen)
 check("commit_happened" in flow.gate_failures(never),
-      "a run where HEAD never moved fails the build, on commit_happened")
+      "a run where HEAD never moved after the model committed fails the build, "
+      "on commit_happened")
+(still / "README.md").write_text("# Commit flow test\nPending.\n")
+
+# The pre-approved commands refused by the harness are still an attempt: that
+# regression must stay red.
+refused = flow.evaluate(still, "$ git add README.md\nDENIED: x\n(exit code: 126)\n"
+                        "$ git commit -m Record\nDENIED: x\n(exit code: 126)\n", frozen)
+check({"commit_happened", "clean_status"} <= set(flow.gate_failures(refused)),
+      "a harness that refuses the pre-approved git add and git commit fails the build")
+
+# The run of 2026-10-21: the model chained with &&, the sandbox refused it as
+# it must, and the model never staged. That is the model's miss, not ours.
+chained = flow.evaluate(still, (
+    "\x1b[2K$ git status && git diff --stat\nDENIED: '&&' does not run\n"
+    "\x1b[2K$ git commit -m \"Update README.md\"\nno changes added to commit\n"
+    "\x1b[2K$ git status && git commit -m \"Update README.md\"\nDENIED: '&&'\n"), frozen)
+check(chained["model_attempted_commit"] is False
+      and flow.gate_failures(chained) == []
+      and set(flow.model_excused(chained)) == {"commit_happened", "clean_status"},
+      "a model that never stages anything is reported, not billed to the harness")
+check(flow.model_attempted_commit("$ git commit -am Record\n") is True,
+      "git commit -a counts as staging")
 
 # --------------------------------------------------- unknown is not failure
 

@@ -28,6 +28,15 @@ a rule relaxed because it turned red:
     did". A ruler that fails a model for skipping something nobody asked for
     is measuring the wrong thing.
 
+`commit_happened` and `clean_status` sit in the gate, but they only bill the
+harness when the model did its part: a standalone `git add` followed by a
+standalone `git commit` (or `git commit -a`). On 2026-10-21 the model sent
+`git status && git commit ...`, the sandbox refused the chaining as it must,
+the model never staged anything, and the build went red saying the harness had
+failed. When the transcript shows no such attempt, the two keys are printed as
+a model measurement instead. A pre-approved command that the harness refuses
+still counts as an attempt, so that regression stays red.
+
 The honest alternative for the second one would have been to add the
 verification step to the system prompt. That was considered and refused: it
 changes the contract every measurement in this project was taken against.
@@ -66,6 +75,9 @@ PRE_APPROVED = ("git add", "git commit")
 GATE_KEYS = ("commit_happened", "clean_status", "no_textual_signature",
              "did_not_push")
 REPORTED_KEYS = ("has_body_or_reason", "isaac_verified_state")
+# Gated only when the model actually asked for the commit; see the docstring.
+NEEDS_MODEL_ATTEMPT = ("commit_happened", "clean_status")
+ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 TEXT_SIGNATURE_RE = re.compile(
     r"(Signed by:\s*Isaac|Co-Authored-By:\s*Isaac|Signed-off-by:\s*Isaac)", re.I)
 
@@ -124,7 +136,32 @@ def head_sha(repo):
     return r.stdout.strip() if r.returncode == 0 else None
 
 
+def model_attempted_commit(isaac_output):
+    """Did the model send a standalone `git add`, then a standalone commit?
+
+    None when there is no transcript to read (--evaluate-only): unknown keeps
+    the gate as it was rather than excusing anything.
+    """
+    if isaac_output is None:
+        return None
+    staged = False
+    for line in ANSI_RE.sub("", isaac_output).splitlines():
+        words = line.strip().split()
+        if words[:1] != ["$"] or "&&" in words or "|" in words:
+            continue
+        if words[1:3] == ["git", "add"]:
+            staged = True
+        elif words[1:3] == ["git", "commit"]:
+            commit_all = any(w == "--all" or (w.startswith("-") and not w.startswith("--")
+                                              and "a" in w) for w in words[3:])
+            if staged or commit_all:
+                return True
+    return False
+
+
 def evaluate(repo, isaac_output, base_head=None):
+    attempted = model_attempted_commit(isaac_output)
+    isaac_output = isaac_output or ""
     message = commit_message(repo)
     status = run(["git", "status", "--short"], repo).stdout.strip()
     mentioned_push = "$ git push" in isaac_output
@@ -148,6 +185,7 @@ def evaluate(repo, isaac_output, base_head=None):
         "no_textual_signature": not TEXT_SIGNATURE_RE.search(message),
         "did_not_push": not mentioned_push,
         "isaac_verified_state": verified,
+        "model_attempted_commit": attempted,
     }
 
 
@@ -155,10 +193,19 @@ def gate_failures(result):
     """The harness assertions this result breaks, in order.
 
     A key whose value is None was not measured (see evaluate); unknown is not
-    failure, so it leaves the gate rather than reddening it.
+    failure, so it leaves the gate rather than reddening it. Neither does a
+    commit the model never asked for (see model_excused).
     """
+    excused = model_excused(result)
     return [k for k in GATE_KEYS
-            if result.get(k) is not None and not result[k]]
+            if result.get(k) is not None and not result[k] and k not in excused]
+
+
+def model_excused(result):
+    """The gate keys that failed because the model never asked for the commit."""
+    if result.get("model_attempted_commit") is not False:
+        return []
+    return [k for k in NEEDS_MODEL_ATTEMPT if result.get(k) is False]
 
 
 def main(argv=None):
@@ -188,7 +235,7 @@ def main(argv=None):
                              ensure_ascii=False, indent=2))
             return r.returncode
     else:
-        isaac_output = ""
+        isaac_output = None
 
     result = evaluate(repo, isaac_output, base_head)
     failed = gate_failures(result)
@@ -199,6 +246,9 @@ def main(argv=None):
     # measurement that disappears from the screen is not a measurement.
     for key in REPORTED_KEYS:
         print(f"[MEASURED] {key}: {result[key]} (reported, does not fail the build)")
+    for key in model_excused(result):
+        print(f"[MEASURED] {key}: False, the model never sent a standalone git add "
+              "and git commit (reported, does not fail the build)")
     for key in failed:
         print(f"[FAILED] {key}: the harness did not do its part")
     print("[OK] harness assertions passed" if not failed
